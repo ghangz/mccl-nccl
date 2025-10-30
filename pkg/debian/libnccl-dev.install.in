@@ -1,0 +1,4 @@
+include/mccl.h /usr/include
+include/mccl_net.h /usr/include
+lib/libmccl.so /usr/lib/${pkg:MultiArch}
+lib/libmccl_static.a /usr/lib/${pkg:MultiArch}

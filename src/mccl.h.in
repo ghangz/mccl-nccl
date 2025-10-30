@@ -1,0 +1,848 @@
+/*************************************************************************
+ * Copyright (c) 2015-2021, NVIDIA CORPORATION. All rights reserved.
+ * Modifications Copyright (c) 2019-2023 Advanced Micro Devices, Inc. All rights reserved.
+ * Modifications Copyright (c) Microsoft Corporation. Licensed under the MIT License.
+ * Modifications Copyright (c) MetaX Integrated Circuits (Shanghai) Co., Ltd. All rights reserved.
+ *
+ * See LICENSE.txt for license information
+ ************************************************************************/
+
+#ifndef NCCL_H_
+#define NCCL_H_
+
+#if (defined(__MC_PLATFORM_MXCC__) || defined(__MCC__) || defined(__MXCC__))
+#define ENABLE_HIP_TO_MACA_ADAPTOR 1
+// #include <common/maca_fp16.h>
+#endif
+
+#include <mcr/mc_runtime.h>
+
+#define NCCL_MAJOR ${NCCL_MAJOR}
+#define NCCL_MINOR ${NCCL_MINOR}
+#define NCCL_PATCH ${NCCL_PATCH}
+#define NCCL_SUFFIX "${NCCL_SUFFIX}"
+
+#define NCCL_VERSION_CODE ${NCCL_VERSION}
+#define NCCL_VERSION(X,Y,Z) (((X) <= 2 && (Y) <= 8) ? (X) * 1000 + (Y) * 100 + (Z) : (X) * 10000 + (Y) * 100 + (Z))
+
+#define MCCL_BFLOAT16 1
+// #define MCCL_FLOAT8 1
+#define MCCL_GATHER_SCATTER 1
+#define MCCL_ALLTOALLV 1
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+#include <limits.h>
+
+/*! @brief      Opaque handle to communicator
+    @details    A communicator contains information required to facilitate collective communications calls */
+typedef struct mcclComm* mcclComm_t;
+#define NCCL_COMM_NULL NULL
+
+#define NCCL_UNIQUE_ID_BYTES 128
+/*! @brief      Opaque unique id used to initialize communicators
+    @details    The mcclUniqueId must be passed to all participating ranks */
+typedef struct { char internal[NCCL_UNIQUE_ID_BYTES]; /*!< Opaque array>*/} mcclUniqueId;
+
+/*! @defgroup   mccl_result_code Result Codes
+    @details    The various result codes that MCCL API calls may return
+    @{ */
+
+/*! @brief      Result type
+    @details    Return codes aside from mcclSuccess indicate that a call has failed */
+  typedef enum {
+    mcclSuccess                 =  0, /*!< No error */
+    mcclUnhandledCudaError      =  1, /*!< Unhandled HIP error */
+    mcclSystemError             =  2, /*!< Unhandled system error */
+    mcclInternalError           =  3, /*!< Internal Error - Please report to MCCL developers */
+    mcclInvalidArgument         =  4, /*!< Invalid argument */
+    mcclInvalidUsage            =  5, /*!< Invalid usage */
+    mcclRemoteError             =  6, /*!< Remote process exited or there was a network error */
+    mcclInProgress              =  7, /*!< MCCL operation in progress */
+    mcclNumResults              =  8  /*!< Number of result types */
+  } mcclResult_t;
+/*! @} */
+
+#define NCCL_CONFIG_UNDEF_INT INT_MIN
+#define NCCL_CONFIG_UNDEF_PTR NULL
+#define NCCL_SPLIT_NOCOLOR -1
+
+/*! @defgroup   mccl_config_type Communicator Configuration
+    @details    Structure that allows for customizing Communicator behavior via mcclCommInitRankConfig
+    @{ */
+
+/*! @brief      Communicator configuration
+    @details    Users can assign value to attributes to specify the behavior of a communicator */
+typedef struct mcclConfig_v21700 {
+  /* attributes that users should never touch. */
+  size_t size;                 /*!< Should not be touched */
+  unsigned int magic;          /*!< Should not be touched */
+  unsigned int version;        /*!< Should not be touched */
+  /* attributes that users are able to customize. */
+  int blocking;                /*!< Whether or not calls should block or not */
+  int cgaClusterSize;          /*!< Cooperative group array cluster size */
+  int minCTAs;                 /*!< Minimum number of cooperative thread arrays (blocks) */
+  int maxCTAs;                 /*!< Maximum number of cooperative thread arrays (blocks) */
+  const char *netName;         /*!< Force NCCL to use a specfic network */
+  int splitShare;              /*!< Allow communicators to share resources */
+} mcclConfig_t;
+
+/* Config initializer must be assigned to initialize config structure when it is created.
+ * Not initialized config will result in an error. */
+#define NCCL_CONFIG_INITIALIZER {                                        \
+  sizeof(mcclConfig_t),                             /* size */           \
+  0xcafebeef,                                       /* magic */          \
+  NCCL_VERSION(NCCL_MAJOR, NCCL_MINOR, NCCL_PATCH), /* version */        \
+  NCCL_CONFIG_UNDEF_INT,                            /* blocking */       \
+  NCCL_CONFIG_UNDEF_INT,                            /* cgaClusterSize */ \
+  NCCL_CONFIG_UNDEF_INT,                            /* minCTAs */        \
+  NCCL_CONFIG_UNDEF_INT,                            /* maxCTAs */        \
+  NCCL_CONFIG_UNDEF_PTR,                            /* netName */        \
+  NCCL_CONFIG_UNDEF_INT                             /* splitShare */     \
+}
+/*! @} */
+
+/* NCCL malloc and free function for all types of NCCL optimizations
+ * (e.g. user buffer registration). The actual allocated size might
+ * be larger than requested due to granularity requirement. */
+mcclResult_t  mcclMemAlloc(void** ptr, size_t size);
+mcclResult_t pmcclMemAlloc(void** ptr, size_t size);
+
+mcclResult_t  mcclMemFree(void *ptr);
+mcclResult_t pmcclMemFree(void *ptr);
+
+/*! @defgroup   mccl_api_version Version Information
+    @details    API call that returns MCCL version
+    @{ */
+
+/*! @brief      Return the MCCL_VERSION_CODE of MCCL in the supplied integer.
+    @details    This integer is coded with the MAJOR, MINOR and PATCH level of MCCL.
+    @return     Result code. See @ref mccl_result_code for more details.
+
+    @param[out] version       Pointer to where version will be stored */
+
+mcclResult_t  mcclGetVersion(int *version);
+/*! @cond       include_hidden */
+mcclResult_t pmcclGetVersion(int *version);
+/*! @endcond */
+/*! @} */
+
+/*! @defgroup   mccl_api_communicator Communicator Initialization/Destruction
+    @details    API calls that operate on communicators.
+                Communicators objects are used to launch collective communication
+                operations.  Unique ranks between 0 and N-1 must be assigned to
+                each HIP device participating in the same Communicator.
+                Using the same HIP device for multiple ranks of the same Communicator
+                is not supported at this time.
+    @{ */
+
+/*! @brief      Generates an ID for mcclCommInitRank.
+    @details    Generates an ID to be used in mcclCommInitRank.
+                mcclGetUniqueId should be called once by a single rank and the
+                ID should be distributed to all ranks in the communicator before
+                using it as a parameter for mcclCommInitRank.
+    @return     Result code. See @ref mccl_result_code for more details.
+
+    @param[out] uniqueId      Pointer to where uniqueId will be stored */
+mcclResult_t  mcclGetUniqueId(mcclUniqueId* uniqueId);
+/*! @cond       include_hidden */
+mcclResult_t pmcclGetUniqueId(mcclUniqueId* uniqueId);
+/*! @endcond */
+
+/*! @brief      Create a new communicator with config.
+    @details    Create a new communicator (multi thread/process version) with a configuration
+                set by users. See @ref mccl_config_type for more details.
+                Each rank is associated to a CUDA device, which has to be set before calling
+                mcclCommInitRank.
+    @return     Result code. See @ref mccl_result_code for more details.
+
+    @param[out] comm          Pointer to created communicator
+    @param[in]  nranks        Total number of ranks participating in this communicator
+    @param[in]  commId        UniqueId required for initialization
+    @param[in]  rank          Current rank to create communicator for. [0 to nranks-1]
+    @param[in]  config        Pointer to communicator configuration */
+mcclResult_t  mcclCommInitRankConfig(mcclComm_t* comm, int nranks, mcclUniqueId commId, int rank, mcclConfig_t* config);
+/*! @cond       include_hidden */
+mcclResult_t pmcclCommInitRankConfig(mcclComm_t* comm, int nranks, mcclUniqueId commId, int rank, mcclConfig_t* config);
+/*! @endcond */
+
+/*! @brief      Creates a new communicator (multi thread/process version).
+    @details    Rank must be between 0 and nranks-1 and unique within a communicator clique.
+                Each rank is associated to a CUDA device, which has to be set before calling
+                mcclCommInitRank.  mcclCommInitRank implicitly syncronizes with other ranks,
+                so it must be called by different threads/processes or use mcclGroupStart/mcclGroupEnd.
+    @return     Result code. See @ref mccl_result_code for more details.
+
+    @param[out] comm          Pointer to created communicator
+    @param[in]  nranks        Total number of ranks participating in this communicator
+    @param[in]  commId        UniqueId required for initialization
+    @param[in]  rank          Current rank to create communicator for */
+mcclResult_t  mcclCommInitRank(mcclComm_t* comm, int nranks, mcclUniqueId commId, int rank);
+/*! @cond       include_hidden */
+mcclResult_t pmcclCommInitRank(mcclComm_t* comm, int nranks, mcclUniqueId commId, int rank);
+/*! @endcond */
+
+/*! @brief      Creates a clique of communicators (single process version).
+    @details    This is a convenience function to create a single-process communicator clique.
+                Returns an array of ndev newly initialized communicators in comm.
+                comm should be pre-allocated with size at least ndev*sizeof(mcclComm_t).
+                If devlist is NULL, the first ndev HIP devices are used.
+                Order of devlist defines user-order of processors within the communicator.
+    @return     Result code. See @ref mccl_result_code for more details.
+
+    @param[out] comm          Pointer to array of created communicators
+    @param[in]  ndev          Total number of ranks participating in this communicator
+    @param[in]  devlist       Array of GPU device indices to create for */
+mcclResult_t  mcclCommInitAll(mcclComm_t* comm, int ndev, const int* devlist);
+/*! @cond       include_hidden */
+mcclResult_t pmcclCommInitAll(mcclComm_t* comm, int ndev, const int* devlist);
+/*! @endcond */
+
+/*! @brief      Finalize a communicator.
+    @details    mcclCommFinalize flushes all issued communications
+                and marks communicator state as mcclInProgress. The state will change to mcclSuccess
+                when the communicator is globally quiescent and related resources are freed; then,
+                calling mcclCommDestroy can locally free the rest of the resources (e.g. communicator
+                itself) without blocking.
+    @return     Result code. See @ref mccl_result_code for more details.
+
+    @param[in]  comm          Communicator to finalize */
+mcclResult_t  mcclCommFinalize(mcclComm_t comm);
+/*! @cond       include_hidden */
+mcclResult_t pmcclCommFinalize(mcclComm_t comm);
+/*! @endcond */
+
+/*! @brief      Frees local resources associated with communicator object.
+    @details    Destroy all local resources associated with the passed in communicator object
+    @return     Result code. See @ref mccl_result_code for more details.
+
+    @param[in]  comm          Communicator to destroy */
+mcclResult_t  mcclCommDestroy(mcclComm_t comm);
+/*! @cond       include_hidden */
+mcclResult_t pmcclCommDestroy(mcclComm_t comm);
+/*! @endcond */
+
+/*! @brief      Abort any in-progress calls and destroy the communicator object.
+    @details    Frees resources associated with communicator object and aborts any operations
+                that might still be running on the device.
+    @return     Result code. See @ref mccl_result_code for more details.
+
+    @param[in]  comm          Communicator to abort and destroy */
+mcclResult_t  mcclCommAbort(mcclComm_t comm);
+/*! @cond       include_hidden */
+mcclResult_t pmcclCommAbort(mcclComm_t comm);
+/*! @endcond */
+
+/*! @brief      Create one or more communicators from an existing one.
+    @details    Creates one or more communicators from an existing one.
+                Ranks with the same color will end up in the same communicator.
+                Within the new communicator, key will be used to order ranks.
+                NCCL_SPLIT_NOCOLOR as color will indicate the rank will not be part of any group
+                and will therefore return a NULL communicator.
+                If config is NULL, the new communicator will inherit the original communicator's configuration
+    @return     Result code. See @ref mccl_result_code for more details.
+
+    @param[in]  comm          Original communicator object for this rank
+    @param[in]  color         Color to assign this rank
+    @param[in]  key           Key used to order ranks within the same new communicator
+    @param[out] newcomm       Pointer to new communicator
+    @param[in]  config        Config file for new communicator. May be NULL to inherit from comm */
+mcclResult_t  mcclCommSplit(mcclComm_t comm, int color, int key, mcclComm_t *newcomm, mcclConfig_t* config);
+/*! @cond       include_hidden */
+mcclResult_t pmcclCommSplit(mcclComm_t comm, int color, int key, mcclComm_t *newcomm, mcclConfig_t* config);
+/*! @endcond */
+/*! @} */
+
+/*! @defgroup   mccl_api_errcheck Error Checking Calls
+    @details    API calls that check for errors
+    @{ */
+
+/*! @brief      Returns a string for each result code.
+    @details    Returns a human-readable string describing the given result code.
+    @return     String containing description of result code.
+
+    @param[in]  result        Result code to get description for */
+const char*  mcclGetErrorString(mcclResult_t result);
+/*! @cond       include_hidden */
+const char* pmcclGetErrorString(mcclResult_t result);
+/*! @endcond */
+
+/* Returns a human-readable message of the last error that occurred. */
+const char*  mcclGetLastError(mcclComm_t comm);
+/*! @cond       include_hidden */
+const char* pmcclGetLastError(mcclComm_t comm);
+/*! @endcond */
+
+/*! @brief      Checks whether the comm has encountered any asynchronous errors
+    @details    Query whether the provided communicator has encountered any asynchronous errors
+    @return     Result code. See @ref mccl_result_code for more details.
+
+    @param[in]  comm          Communicator to query
+    @param[out] asyncError    Pointer to where result code will be stored */
+mcclResult_t  mcclCommGetAsyncError(mcclComm_t comm, mcclResult_t *asyncError);
+/*! @cond       include_hidden */
+mcclResult_t pmcclCommGetAsyncError(mcclComm_t comm, mcclResult_t *asyncError);
+/*! @endcond */
+/*! @} */
+
+/*! @defgroup   mccl_api_comminfo Communicator Information
+    @details    API calls that query communicator information
+    @{ */
+
+/*! @brief      Gets the number of ranks in the communicator clique.
+    @details    Returns the number of ranks in the communicator clique (as set during initialization)
+    @return     Result code. See @ref mccl_result_code for more details.
+
+    @param[in]  comm          Communicator to query
+    @param[out] count         Pointer to where number of ranks will be stored */
+mcclResult_t  mcclCommCount(const mcclComm_t comm, int* count);
+/*! @cond       include_hidden */
+mcclResult_t pmcclCommCount(const mcclComm_t comm, int* count);
+/*~ @endcond */
+
+/*! @brief      Get the ROCm device index associated with a communicator
+    @details    Returns the ROCm device number associated with the provided communicator.
+    @return     Result code. See @ref mccl_result_code for more details.
+
+    @param[in]  comm          Communicator to query
+    @param[out] device        Pointer to where the associated ROCm device index will be stored */
+mcclResult_t  mcclCommMcDevice(const mcclComm_t comm, int* device);
+/*! @cond       include_hidden */
+mcclResult_t pmcclCommMcDevice(const mcclComm_t comm, int* device);
+/*! @endcond */
+
+/*! @brief      Get the rank associated with a communicator
+    @details    Returns the user-ordered "rank" associated with the provided communicator.
+    @return     Result code. See @ref mccl_result_code for more details.
+
+    @param[in]  comm          Communicator to query
+    @param[out] rank          Pointer to where the associated rank will be stored */
+mcclResult_t  mcclCommUserRank(const mcclComm_t comm, int* rank);
+/*! @cond       include_hidden */
+mcclResult_t pmcclCommUserRank(const mcclComm_t comm, int* rank);
+/*! @endcond */
+/*! @} */
+
+/* Register CUDA buffer for zero-copy operation */
+mcclResult_t  mcclCommRegister(const mcclComm_t comm, void* buff, size_t size, void** handle);
+/*! @cond       include_hidden */
+mcclResult_t pmcclCommRegister(const mcclComm_t comm, void* buff, size_t size, void** handle);
+/*! @endcond */
+
+/* Deregister CUDA buffer */
+mcclResult_t  mcclCommDeregister(const mcclComm_t comm, void* handle);
+/*! @cond       include_hidden */
+mcclResult_t pmcclCommDeregister(const mcclComm_t comm, void* handle);
+/*! @endcond */
+
+/*! @defgroup   mccl_api_enumerations API Enumerations
+    @details    Enumerations used by collective communication calls
+    @{ */
+
+/*! @brief      Dummy reduction enumeration
+    @details    Dummy reduction enumeration used to determine value for mcclMaxRedOp */
+typedef enum { mcclNumOps_dummy = 5 } mcclRedOp_dummy_t;
+
+/*! @brief      Reduction operation selector
+    @details    Enumeration used to specify the various reduction operations
+                mcclNumOps is the number of built-in mcclRedOp_t values and serves as
+                the least possible value for dynamic mcclRedOp_t values constructed by
+                mcclRedOpCreate functions.
+
+                mcclMaxRedOp is the largest valid value for mcclRedOp_t and is defined
+                to be the largest signed value (since compilers are permitted to use
+                signed enums) that won't grow sizeof(mcclRedOp_t) when compared to previous
+                MCCL versions to maintain ABI compatibility. */
+typedef enum { mcclSum        = 0, /*!< Sum */
+               mcclProd       = 1, /*!< Product */
+               mcclMax        = 2, /*!< Max */
+               mcclMin        = 3, /*!< Min */
+               mcclAvg        = 4, /*!< Average */
+               mcclNumOps     = 5, /*!< Number of built-in reduction ops */
+               mcclMaxRedOp   = 0x7fffffff>>(32-8*sizeof(mcclRedOp_dummy_t)) /*!< Largest value for mcclRedOp_t */
+             } mcclRedOp_t;
+
+/*! @brief      Data types
+    @details    Enumeration of the various supported datatype */
+typedef enum { mcclInt8       = 0, mcclChar       = 0,
+               mcclUint8      = 1,
+               mcclInt32      = 2, mcclInt        = 2,
+               mcclUint32     = 3,
+               mcclInt64      = 4,
+               mcclUint64     = 5,
+               mcclFloat16    = 6, mcclHalf       = 6,
+               mcclFloat32    = 7, mcclFloat      = 7,
+               mcclFloat64    = 8, mcclDouble     = 8,
+               mcclBfloat16   = 9,
+#if defined(MCCL_FLOAT8)
+               mcclFp8E4M3    = 10,
+               mcclFp8E5M2    = 11,
+               mcclNumTypes   = 12 } mcclDataType_t;
+#else
+               mcclNumTypes   = 10 } mcclDataType_t;
+#endif
+/*! @} */
+
+/*! @defgroup   mccl_api_custom_redop Custom Reduction Operator
+    @details    API calls relating to creation/destroying custom reduction operator
+                that pre-multiplies local source arrays prior to reduction
+    @{ */
+
+/*! @brief      Location and dereferencing logic for scalar arguments.
+    @details    Enumeration specifying memory location of the scalar argument.
+                Based on where the value is stored, the argument will be dereferenced either
+                while the collective is running (if in device memory), or before the mcclRedOpCreate()
+                function returns (if in host memory). */
+typedef enum {
+  mcclScalarDevice        = 0, /*!< Scalar is in device-visible memory */
+  mcclScalarHostImmediate = 1  /*!< Scalar is in host-visible memory */
+} mcclScalarResidence_t;
+
+/*! @brief      Create a custom pre-multiplier reduction operator
+    @details    Creates a new reduction operator which pre-multiplies input values by a given
+                scalar locally before reducing them with peer values via summation. For use
+                only with collectives launched against *comm* and *datatype*. The
+                *residence* argument indicates how/when the memory pointed to by *scalar*
+                will be dereferenced. Upon return, the newly created operator's handle
+                is stored in *op*.
+    @return     Result code. See @ref mccl_result_code for more details.
+
+    @param[out] op            Pointer to where newly created custom reduction operator is to be stored
+    @param[in]  scalar        Pointer to scalar value.
+    @param[in]  datatype      Scalar value datatype
+    @param[in]  residence     Memory type of the scalar value
+    @param[in]  comm          Communicator to associate with this custom reduction operator */
+mcclResult_t  mcclRedOpCreatePreMulSum(mcclRedOp_t *op, void *scalar, mcclDataType_t datatype, mcclScalarResidence_t residence, mcclComm_t comm);
+/*! @cond       include_hidden */
+mcclResult_t pmcclRedOpCreatePreMulSum(mcclRedOp_t *op, void *scalar, mcclDataType_t datatype, mcclScalarResidence_t residence, mcclComm_t comm);
+/*! @endcond */
+
+/*! @brief      Destroy custom reduction operator
+    @details    Destroys the reduction operator *op*. The operator must have been created by
+                mcclRedOpCreatePreMul with the matching communicator *comm*. An operator may be
+                destroyed as soon as the last MCCL function which is given that operator returns.
+    @return     Result code. See @ref mccl_result_code for more details.
+
+    @param[in]  op            Custom reduction operator is to be destroyed
+    @param[in]  comm          Communicator associated with this reduction operator */
+mcclResult_t mcclRedOpDestroy(mcclRedOp_t op, mcclComm_t comm);
+/*! @cond       include_hidden */
+mcclResult_t pmcclRedOpDestroy(mcclRedOp_t op, mcclComm_t comm);
+/*! @endcond */
+/*! @} */
+
+/*! @defgroup   mccl_collective_api Collective Communication Operations
+    @details    Collective communication operations must be called separately for each
+                communicator in a communicator clique.
+
+                They return when operations have been enqueued on the HIP stream.
+                Since they may perform inter-CPU synchronization, each call has to be done
+                from a different thread or process, or need to use Group Semantics (see
+                below).
+    @{ */
+
+/*! @brief      Reduce
+    @details    Reduces data arrays of length *count* in *sendbuff* into *recvbuff* using *op*
+                operation.
+                *recvbuff* may be NULL on all calls except for root device.
+                *root* is the rank (not the HIP device) where data will reside after the
+                 operation is complete.
+                In-place operation will happen if sendbuff == recvbuff.
+    @return     Result code. See @ref mccl_result_code for more details.
+
+    @param[in]  sendbuff      Local device data buffer to be reduced
+    @param[out] recvbuff      Data buffer where result is stored (only for *root* rank).  May be null for other ranks.
+    @param[in]  count         Number of elements in every send buffer
+    @param[in]  datatype      Data buffer element datatype
+    @param[in]  op            Reduction operator type
+    @param[in]  root          Rank where result data array will be stored
+    @param[in]  comm          Communicator group object to execute on
+    @param[in]  stream        HIP stream to execute collective on */
+mcclResult_t  mcclReduce(const void* sendbuff, void* recvbuff, size_t count, mcclDataType_t datatype,
+    mcclRedOp_t op, int root, mcclComm_t comm, mcStream_t stream);
+/*! @cond       include_hidden */
+mcclResult_t pmcclReduce(const void* sendbuff, void* recvbuff, size_t count, mcclDataType_t datatype,
+    mcclRedOp_t op, int root, mcclComm_t comm, mcStream_t stream);
+/*! @endcond */
+
+/*! @brief      (Deprecated) Broadcast (in-place)
+    @details    Copies *count* values from *root* to all other devices.
+                root is the rank (not the CUDA device) where data resides before the
+                operation is started.
+                This operation is implicitly in-place.
+    @return     Result code. See @ref mccl_result_code for more details.
+
+    @param[in,out]  buff      Input array on *root* to be copied to other ranks.  Output array for all ranks.
+    @param[in]  count         Number of elements in data buffer
+    @param[in]  datatype      Data buffer element datatype
+    @param[in]  root          Rank owning buffer to be copied to others
+    @param[in]  comm          Communicator group object to execute on
+    @param[in]  stream        HIP stream to execute collective on */
+mcclResult_t  mcclBcast(void* buff, size_t count, mcclDataType_t datatype, int root,
+    mcclComm_t comm, mcStream_t stream);
+/*! @cond       include_hidden */
+mcclResult_t pmcclBcast(void* buff, size_t count, mcclDataType_t datatype, int root,
+    mcclComm_t comm, mcStream_t stream);
+/*! @endcond */
+
+/*! @brief      Broadcast
+    @details    Copies *count* values from *sendbuff* on *root* to *recvbuff* on all devices.
+                *root* is the rank (not the HIP device) where data resides before the operation is started.
+                *sendbuff* may be NULL on ranks other than *root*.
+                In-place operation will happen if *sendbuff* == *recvbuff*.
+    @return     Result code. See @ref mccl_result_code for more details.
+
+    @param[in]  sendbuff      Data array to copy (if *root*).  May be NULL for other ranks
+    @param[in]  recvbuff      Data array to store received array
+    @param[in]  count         Number of elements in data buffer
+    @param[in]  datatype      Data buffer element datatype
+    @param[in]  root          Rank of broadcast root
+    @param[in]  comm          Communicator group object to execute on
+    @param[in]  stream        HIP stream to execute collective on */
+mcclResult_t  mcclBroadcast(const void* sendbuff, void* recvbuff, size_t count, mcclDataType_t datatype, int root,
+    mcclComm_t comm, mcStream_t stream);
+/*! @cond       include_hidden */
+mcclResult_t pmcclBroadcast(const void* sendbuff, void* recvbuff, size_t count, mcclDataType_t datatype, int root,
+    mcclComm_t comm, mcStream_t stream);
+/*! @endcond */
+
+/*! @brief      All-Reduce
+    @details    Reduces data arrays of length *count* in *sendbuff* using *op* operation, and
+                leaves identical copies of result on each *recvbuff*.
+                In-place operation will happen if sendbuff == recvbuff.
+    @return     Result code. See @ref mccl_result_code for more details.
+
+    @param[in]  sendbuff      Input data array to reduce
+    @param[out] recvbuff      Data array to store reduced result array
+    @param[in]  count         Number of elements in data buffer
+    @param[in]  datatype      Data buffer element datatype
+    @param[in]  op            Reduction operator
+    @param[in]  comm          Communicator group object to execute on
+    @param[in]  stream        HIP stream to execute collective on */
+mcclResult_t  mcclAllReduce(const void* sendbuff, void* recvbuff, size_t count,
+    mcclDataType_t datatype, mcclRedOp_t op, mcclComm_t comm, mcStream_t stream);
+/*! @cond       include_hidden */
+mcclResult_t pmcclAllReduce(const void* sendbuff, void* recvbuff, size_t count,
+    mcclDataType_t datatype, mcclRedOp_t op, mcclComm_t comm, mcStream_t stream);
+/*! @endcond */
+
+/*! @brief      Reduce-Scatter
+    @details    Reduces data in *sendbuff* using *op* operation and leaves reduced result
+                scattered over the devices so that *recvbuff* on rank i will contain the i-th
+                block of the result.
+                Assumes sendcount is equal to nranks*recvcount, which means that *sendbuff*
+                should have a size of at least nranks*recvcount elements.
+                In-place operations will happen if recvbuff == sendbuff + rank * recvcount.
+    @return     Result code. See @ref mccl_result_code for more details.
+
+    @param[in]  sendbuff      Input data array to reduce
+    @param[out] recvbuff      Data array to store reduced result subarray
+    @param[in]  recvcount     Number of elements each rank receives
+    @param[in]  datatype      Data buffer element datatype
+    @param[in]  op            Reduction operator
+    @param[in]  comm          Communicator group object to execute on
+    @param[in]  stream        HIP stream to execute collective on */
+mcclResult_t  mcclReduceScatter(const void* sendbuff, void* recvbuff,
+    size_t recvcount, mcclDataType_t datatype, mcclRedOp_t op, mcclComm_t comm,
+    mcStream_t stream);
+/*! @cond       include_hidden */
+mcclResult_t pmcclReduceScatter(const void* sendbuff, void* recvbuff,
+    size_t recvcount, mcclDataType_t datatype, mcclRedOp_t op, mcclComm_t comm,
+    mcStream_t stream);
+/*! @endcond */
+
+/*! @brief      All-Gather
+    @details    Each device gathers *sendcount* values from other GPUs into *recvbuff*,
+                receiving data from rank i at offset i*sendcount.
+                Assumes recvcount is equal to nranks*sendcount, which means that recvbuff
+                should have a size of at least nranks*sendcount elements.
+                In-place operations will happen if sendbuff == recvbuff + rank * sendcount.
+    @return     Result code. See @ref mccl_result_code for more details.
+
+    @param[in]  sendbuff      Input data array to send
+    @param[out] recvbuff      Data array to store the gathered result
+    @param[in]  sendcount     Number of elements each rank sends
+    @param[in]  datatype      Data buffer element datatype
+    @param[in]  comm          Communicator group object to execute on
+    @param[in]  stream        HIP stream to execute collective on */
+mcclResult_t  mcclAllGather(const void* sendbuff, void* recvbuff, size_t sendcount,
+    mcclDataType_t datatype, mcclComm_t comm, mcStream_t stream);
+/*! @cond       include_hidden */
+mcclResult_t pmcclAllGather(const void* sendbuff, void* recvbuff, size_t sendcount,
+    mcclDataType_t datatype, mcclComm_t comm, mcStream_t stream);
+/*! @endcond */
+
+/*! @brief      Send
+    @details    Send data from *sendbuff* to rank *peer*.
+                Rank *peer* needs to call mcclRecv with the same *datatype* and the same *count*
+                as this rank.
+                This operation is blocking for the GPU. If multiple mcclSend and mcclRecv operations
+                need to progress concurrently to complete, they must be fused within a mcclGroupStart /
+                mcclGroupEnd section.
+    @return     Result code. See @ref mccl_result_code for more details.
+
+    @param[in]  sendbuff      Data array to send
+    @param[in]  count         Number of elements to send
+    @param[in]  datatype      Data buffer element datatype
+    @param[in]  peer          Peer rank to send to
+    @param[in]  comm          Communicator group object to execute on
+    @param[in]  stream        HIP stream to execute collective on */
+mcclResult_t  mcclSend(const void* sendbuff, size_t count, mcclDataType_t datatype, int peer,
+    mcclComm_t comm, mcStream_t stream);
+/*! @cond       include_hidden */
+mcclResult_t pmcclSend(const void* sendbuff, size_t count, mcclDataType_t datatype, int peer,
+    mcclComm_t comm, mcStream_t stream);
+/*! @endcond */
+
+/*! @brief      Receive
+    @details    Receive data from rank *peer* into *recvbuff*.
+                Rank *peer* needs to call mcclSend with the same datatype and the same count
+                as this rank.
+                This operation is blocking for the GPU. If multiple mcclSend and mcclRecv operations
+                need to progress concurrently to complete, they must be fused within a mcclGroupStart/
+                mcclGroupEnd section.
+    @return     Result code. See @ref mccl_result_code for more details.
+
+    @param[out] recvbuff      Data array to receive
+    @param[in]  count         Number of elements to receive
+    @param[in]  datatype      Data buffer element datatype
+    @param[in]  peer          Peer rank to send to
+    @param[in]  comm          Communicator group object to execute on
+    @param[in]  stream        HIP stream to execute collective on */
+mcclResult_t  mcclRecv(void* recvbuff, size_t count, mcclDataType_t datatype, int peer,
+    mcclComm_t comm, mcStream_t stream);
+/*! @cond       include_hidden */
+mcclResult_t pmcclRecv(void* recvbuff, size_t count, mcclDataType_t datatype, int peer,
+    mcclComm_t comm, mcStream_t stream);
+/*! @endcond */
+
+/*! @brief      Gather
+    @details    Root device gathers *sendcount* values from other GPUs into *recvbuff*,
+                receiving data from rank i at offset i*sendcount.
+                Assumes recvcount is equal to nranks*sendcount, which means that *recvbuff*
+                should have a size of at least nranks*sendcount elements.
+                In-place operations will happen if sendbuff == recvbuff + rank * sendcount.
+                *recvbuff* may be NULL on ranks other than *root*.
+    @return     Result code. See @ref mccl_result_code for more details.
+
+    @param[in]  sendbuff      Data array to send
+    @param[out] recvbuff      Data array to receive into on *root*.
+    @param[in]  sendcount     Number of elements to send per rank
+    @param[in]  datatype      Data buffer element datatype
+    @param[in]  root          Rank that receives data from all other ranks
+    @param[in]  comm          Communicator group object to execute on
+    @param[in]  stream        HIP stream to execute collective on */
+mcclResult_t  mcclGather(const void* sendbuff, void* recvbuff, size_t sendcount,
+    mcclDataType_t datatype, int root, mcclComm_t comm, mcStream_t stream);
+/*! @cond       include_hidden */
+mcclResult_t pmcclGather(const void* sendbuff, void* recvbuff, size_t sendcount,
+    mcclDataType_t datatype, int root, mcclComm_t comm, mcStream_t stream);
+/*! @endcond */
+
+/*! @brief      Scatter
+    @details    Scattered over the devices so that recvbuff on rank i will contain the i-th
+                block of the data on root.
+                Assumes sendcount is equal to nranks*recvcount, which means that *sendbuff*
+                should have a size of at least nranks*recvcount elements.
+                In-place operations will happen if recvbuff == sendbuff + rank * recvcount.
+    @return     Result code. See @ref mccl_result_code for more details.
+
+    @param[in]  sendbuff      Data array to send (on *root* rank).  May be NULL on other ranks.
+    @param[out] recvbuff      Data array to receive partial subarray into
+    @param[in]  recvcount     Number of elements to receive per rank
+    @param[in]  datatype      Data buffer element datatype
+    @param[in]  root          Rank that scatters data to all other ranks
+    @param[in]  comm          Communicator group object to execute on
+    @param[in]  stream        HIP stream to execute collective on */
+mcclResult_t  mcclScatter(const void* sendbuff, void* recvbuff,
+    size_t recvcount, mcclDataType_t datatype, int root, mcclComm_t comm,
+    mcStream_t stream);
+/*! @cond       include_hidden */
+mcclResult_t pmcclScatter(const void* sendbuff, void* recvbuff,
+    size_t recvcount, mcclDataType_t datatype, int root, mcclComm_t comm,
+    mcStream_t stream);
+/*! @endcond */
+
+/*! @brief      All-To-All
+    @details    Device (i) send (j)th block of data to device (j) and be placed as (i)th
+                block. Each block for sending/receiving has *count* elements, which means
+                that *recvbuff* and *sendbuff* should have a size of nranks*count elements.
+                In-place operation is NOT supported. It is the user's responsibility
+                to ensure that sendbuff and recvbuff are distinct.
+    @return     Result code. See @ref mccl_result_code for more details.
+
+    @param[in]  sendbuff      Data array to send (contains blocks for each other rank)
+    @param[out] recvbuff      Data array to receive (contains blocks from each other rank)
+    @param[in]  count         Number of elements to send between each pair of ranks
+    @param[in]  datatype      Data buffer element datatype
+    @param[in]  comm          Communicator group object to execute on
+    @param[in]  stream        HIP stream to execute collective on */
+mcclResult_t  mcclAllToAll(const void* sendbuff, void* recvbuff, size_t count,
+    mcclDataType_t datatype, mcclComm_t comm, mcStream_t stream);
+/*! @cond       include_hidden */
+mcclResult_t pmcclAllToAll(const void* sendbuff, void* recvbuff, size_t count,
+    mcclDataType_t datatype, mcclComm_t comm, mcStream_t stream);
+/*! @endcond */
+
+/*! @brief      All-To-Allv
+    @details    Device (i) sends sendcounts[j] of data from offset sdispls[j]
+                to device (j). At the same time, device (i) receives recvcounts[j] of data
+                from device (j) to be placed at rdispls[j].
+                sendcounts, sdispls, recvcounts and rdispls are all measured in the units
+                of datatype, not bytes.
+                In-place operation will happen if sendbuff == recvbuff.
+    @return     Result code. See @ref mccl_result_code for more details.
+
+    @param[in]  sendbuff      Data array to send (contains blocks for each other rank)
+    @param[in]  sendcounts    Array containing number of elements to send to each participating rank
+    @param[in]  sdispls       Array of offsets into *sendbuff* for each participating rank
+    @param[out] recvbuff      Data array to receive (contains blocks from each other rank)
+    @param[in]  recvcounts    Array containing number of elements to receive from each participating rank
+    @param[in]  rdispls       Array of offsets into *recvbuff* for each participating rank
+    @param[in]  datatype      Data buffer element datatype
+    @param[in]  comm          Communicator group object to execute on
+    @param[in]  stream        HIP stream to execute collective on */
+mcclResult_t  mcclAllToAllv(const void *sendbuff, const size_t sendcounts[],
+    const size_t sdispls[], void *recvbuff, const size_t recvcounts[],
+    const size_t rdispls[], mcclDataType_t datatype, mcclComm_t comm, mcStream_t stream);
+/*! @cond       include_hidden */
+mcclResult_t pmcclAllToAllv(const void *sendbuff, const size_t sendcounts[],
+    const size_t sdispls[], void *recvbuff, const size_t recvcounts[],
+    const size_t rdispls[], mcclDataType_t datatype, mcclComm_t comm, mcStream_t stream);
+/*! @endcond */
+
+/*! @} */
+
+/*! @defgroup   msccl_api MSCCL Algorithm
+    @details    API calls relating to the optional MSCCL algorithm datapath
+    @{ */
+
+/*! @brief      Opaque handle to MSCCL algorithm */
+typedef int mscclAlgoHandle_t;
+
+/*! @brief      MSCCL Load Algorithm
+    @details    Load MSCCL algorithm file specified in mscclAlgoFilePath and return
+                its handle via mscclAlgoHandle. This API is expected to be called by MSCCL
+                scheduler instead of end users.
+    @return     Result code. See @ref mccl_result_code for more details.
+
+    @param[in]  mscclAlgoFilePath  Path to MSCCL algorithm file
+    @param[out] mscclAlgoHandle    Returned handle to MSCCL algorithm
+    @param[in]  rank               Current rank */
+mcclResult_t  mscclLoadAlgo(const char *mscclAlgoFilePath, mscclAlgoHandle_t *mscclAlgoHandle, int rank);
+/*! @cond       include_hidden */
+mcclResult_t pmscclLoadAlgo(const char *mscclAlgoFilePath, mscclAlgoHandle_t *mscclAlgoHandle, int rank);
+/*! @endcond */
+
+/*! @brief      MSCCL Run Algorithm
+    @details    Run MSCCL algorithm specified by mscclAlgoHandle. The parameter
+                list merges all possible parameters required by different operations as this
+                is a general-purposed API. This API is expected to be called by MSCCL
+                scheduler instead of end users.
+    @return     Result code. See @ref mccl_result_code for more details.
+
+    @param[in]  sendBuff         Data array to send
+    @param[in]  sendCounts       Array containing number of elements to send to each participating rank
+    @param[in]  sDisPls          Array of offsets into *sendbuff* for each participating rank
+    @param[out] recvBuff         Data array to receive
+    @param[in]  recvCounts       Array containing number of elements to receive from each participating rank
+    @param[in]  rDisPls          Array of offsets into *recvbuff* for each participating rank
+    @param[in]  count            Number of elements
+    @param[in]  dataType         Data buffer element datatype
+    @param[in]  root             Root rank index
+    @param[in]  peer             Peer rank index
+    @param[in]  op               Reduction operator
+    @param[in]  mscclAlgoHandle  Handle to MSCCL algorithm
+    @param[in]  comm             Communicator group object to execute on
+    @param[in]  stream           HIP stream to execute collective on */
+mcclResult_t  mscclRunAlgo(
+    const void* sendBuff, const size_t sendCounts[], const size_t sDisPls[],
+    void* recvBuff, const size_t recvCounts[], const size_t rDisPls[],
+    size_t count, mcclDataType_t dataType, int root, int peer, mcclRedOp_t op,
+    mscclAlgoHandle_t mscclAlgoHandle, mcclComm_t comm, mcStream_t stream);
+/*! @cond       include_hidden */
+mcclResult_t pmscclRunAlgo(
+    const void* sendBuff, const size_t sendCounts[], const size_t sDisPls[],
+    void* recvBuff, const size_t recvCounts[], const size_t rDisPls[],
+    size_t count, mcclDataType_t dataType, int root, int peer, mcclRedOp_t op,
+    mscclAlgoHandle_t mscclAlgoHandle, mcclComm_t comm, mcStream_t stream);
+/*! @endcond */
+
+/*! @brief      MSCCL Unload Algorithm
+    @details    Unload MSCCL algorithm previous loaded using its handle. This API
+                is expected to be called by MSCCL scheduler instead of end users.
+    @return     Result code. See @ref mccl_result_code for more details.
+
+    @param[in]  mscclAlgoHandle  Handle to MSCCL algorithm to unload
+*/
+mcclResult_t  mscclUnloadAlgo(mscclAlgoHandle_t mscclAlgoHandle);
+/*! @cond       include_hidden */
+mcclResult_t pmscclUnloadAlgo(mscclAlgoHandle_t mscclAlgoHandle);
+/*! @endcond */
+/*! @} */
+
+
+/*! @defgroup   mccl_group_api Group semantics
+    @details    When managing multiple GPUs from a single thread, and since MCCL collective
+                calls may perform inter-CPU synchronization, we need to "group" calls for
+                different ranks/devices into a single call.
+
+                Grouping MCCL calls as being part of the same collective operation is done
+                using mcclGroupStart and mcclGroupEnd. mcclGroupStart will enqueue all
+                collective calls until the mcclGroupEnd call, which will wait for all calls
+                to be complete. Note that for collective communication, mcclGroupEnd only
+                guarantees that the operations are enqueued on the streams, not that
+                the operation is effectively done.
+
+                Both collective communication and mcclCommInitRank can be used in conjunction
+                of mcclGroupStart/mcclGroupEnd, but not together.
+
+                Group semantics also allow to fuse multiple operations on the same device
+                to improve performance (for aggregated collective calls), or to permit
+                concurrent progress of multiple send/receive operations.
+    @{ */
+
+/*! @brief      Group Start
+    @details    Start a group call. All calls to MCCL until mcclGroupEnd will be fused into
+                a single MCCL operation. Nothing will be started on the HIP stream until
+                mcclGroupEnd.
+    @return     Result code. See @ref mccl_result_code for more details. */
+mcclResult_t  mcclGroupStart();
+/*! @cond       include_hidden */
+mcclResult_t pmcclGroupStart();
+/*! @endcond */
+
+/*! @brief      Group End
+    @details    End a group call. Start a fused MCCL operation consisting of all calls since
+                mcclGroupStart. Operations on the HIP stream depending on the MCCL operations
+                need to be called after mcclGroupEnd.
+    @return     Result code. See @ref mccl_result_code for more details. */
+mcclResult_t  mcclGroupEnd();
+/*! @cond       include_hidden */
+mcclResult_t pmcclGroupEnd();
+/*! @endcond */
+/*! @} */
+
+/*! @brief is all rank use metax gpu
+ * is all rank use metax gpu
+ */
+bool  mcclAllRankMetax(mcclComm_t comm);
+/// @cond include_hidden
+bool pmcclAllRankMetax(mcclComm_t comm);
+/// @endcond
+
+/*! @brief finish all current job
+ * finish all current job
+ */
+mcclResult_t  mcclFinish(mcclComm_t comm);
+/// @cond include_hidden
+mcclResult_t pmcclFinish(mcclComm_t comm);
+/// @endcond
+
+#ifdef __cplusplus
+} // end extern "C"
+#endif
+
+#endif // end include guard

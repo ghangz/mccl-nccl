@@ -1,0 +1,7 @@
+/*.debhelper.log
+/*.debhelper
+/*.substvars
+/tmp/
+/files
+/libmccl1/
+/libmccl-dev/

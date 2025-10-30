@@ -1,0 +1,5 @@
+mccl (${mccl:Major}.${mccl:Minor}.${mccl:Patch}${mccl:Suffix}-${pkg:Revision}+cuda${cuda:Major}.${cuda:Minor}) trusty; urgency=medium
+
+  * Automatic Debian package from build
+
+ -- cudatools <cudatools@nvidia.com>  ${pkg:Timestamp}
