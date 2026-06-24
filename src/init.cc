@@ -1766,7 +1766,6 @@ static mcclResult_t initTransportsRank(struct mcclComm* comm, struct mcclComm* p
   NCCLCHECKGOTO(mcclCalloc(&rings, nranks*MAXCHANNELS), ret, fail);
 
   NCCLCHECKGOTO(mcclTopoPostset(comm, nodesFirstRank, nodesTreePatterns, allTopoRanks, rings, graphs), ret, fail);
-  if (comm->topo->treeDefined) NCCLCHECK(mcclTreeBasePostset(comm, &treeGraph));
 
   // AllGather3 - end
 
