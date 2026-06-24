@@ -120,7 +120,6 @@ mcclResult_t mcclTopoPreset(struct mcclComm* comm, struct mcclTopoGraph** graphs
 
 mcclResult_t mcclTopoPostset(struct mcclComm* comm, int* firstRanks, int* treePatterns,
     struct mcclTopoRanks** allTopoRanks, int* rings, struct mcclTopoGraph** graphs);
-mcclResult_t mcclTreeBasePostset(struct mcclComm* comm, struct mcclTopoGraph* treeGraph);
 
 mcclResult_t mcclTopoTuneModel(struct mcclComm* comm, int minCompCap, int maxCompCap, struct mcclTopoGraph** graphs);
 #include "info.h"
